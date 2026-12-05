@@ -182,8 +182,7 @@ export async function captureProcess(
   signal?: AbortSignal,
   timeoutMs = 20_000,
 ): Promise<{ code: number; stdout: string; stderr: string }> {
-  signal?.throwIfAborted();
-  const child = spawnCommand(command, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+  const child = await startClaudeProcess(command, args, { env, stdio: ["ignore", "pipe", "pipe"] }, signal);
   let stdout = "";
   let stderr = "";
   child.stdout?.setEncoding("utf8");
@@ -193,6 +192,7 @@ export async function captureProcess(
 
   const abort = () => killProcessTree(child);
   signal?.addEventListener("abort", abort, { once: true });
+  if (signal?.aborted) abort();
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
@@ -380,19 +380,20 @@ export async function discoverClaudeModels(
     "--mcp-config",
     JSON.stringify({ mcpServers: {} }),
   ];
-  const child = spawnCommand(command, args, {
+  const child = await startClaudeProcess(command, args, {
     cwd: process.cwd(),
     env,
     detached: process.platform !== "win32",
     windowsHide: true,
     stdio: ["pipe", "pipe", "pipe"],
-  });
+  }, signal);
   let stderr = "";
   child.stderr?.setEncoding("utf8");
   child.stderr?.on("data", (chunk: string) => (stderr = (stderr + chunk).slice(-65_536)));
 
   const abort = () => killProcessTree(child);
   signal?.addEventListener("abort", abort, { once: true });
+  if (signal?.aborted) abort();
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
@@ -519,6 +520,32 @@ function childExit(child: ChildProcess): Promise<number> {
       else reject(new Error(`Claude Code exited from signal ${signal ?? "unknown"}`));
     });
   });
+}
+
+async function startClaudeProcess(
+  command: string,
+  args: string[],
+  options: Parameters<typeof spawn>[2],
+  signal?: AbortSignal,
+): Promise<ChildProcess> {
+  for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted();
+    try {
+      const child = spawnCommand(command, args, options);
+      // A failed spawn can throw synchronously or emit an error without a PID.
+      if (child.pid === undefined) await childExit(child);
+      return child;
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      // npm replaces the Windows binary in place. A failed spawn has sent no request to Claude.
+      if (
+        process.platform !== "win32" || !/\.exe$/iu.test(command) ||
+        !["UNKNOWN", "ENOENT", "EFTYPE"].includes(code ?? "")
+      ) throw error;
+      if (attempt === 2) throw new Error(`Claude Code could not start after two retries (spawn ${code}).`, { cause: error });
+      await sleep(1_000 * (attempt + 1), signal);
+    }
+  }
 }
 
 export function killProcessTree(child: ChildProcess): void {
@@ -1222,7 +1249,7 @@ class ClaudeProcess {
         JSON.stringify(mcp),
       ];
 
-      child = spawnCommand(command, args, {
+      child = await startClaudeProcess(command, args, {
         // Claude Code tells the model its process cwd. Keep transport files
         // private while exposing Pi's real working directory to the model.
         cwd: input.cwd ?? process.cwd(),
@@ -1230,7 +1257,7 @@ class ClaudeProcess {
         detached: process.platform !== "win32",
         windowsHide: true,
         stdio: ["pipe", "pipe", "pipe"],
-      });
+      }, input.signal);
       const queue = new AsyncQueue<NativeOutputEvent>();
       const reader = createInterface({ input: child.stdout!, crlfDelay: Infinity });
       const readTask = (async () => {
