@@ -95,6 +95,9 @@ Both forms work as `PI_CLAUDE_CODE_COMMAND`:
   (PowerShell 7) because Windows PowerShell 5.1 cannot forward every quoted
   argument from a script to a native program.
 
+If Windows cannot start the native `claude.exe` during an update, Pi retries
+the launch twice before reporting the error.
+
 ### Model discovery and privacy
 
 The extension asks Claude Code for the account's model catalog automatically.

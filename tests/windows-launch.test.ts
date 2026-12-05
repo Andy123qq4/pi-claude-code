@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -217,3 +217,17 @@ test("spawns native executables directly without shell argument rewriting", asyn
     1,
   );
 });
+
+for (const initialState of ["incomplete", "missing"]) {
+  test(`recovers when a Windows executable is temporarily ${initialState}`, { skip }, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "pi claude code test-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const executable = join(root, "claude.exe");
+    if (initialState === "incomplete") await writeFile(executable, "MZ");
+    const [result] = await Promise.all([
+      captureProcess(executable, ["/?"], env),
+      copyFile(join(process.env.SystemRoot!, "System32", "where.exe"), executable),
+    ]);
+    assert.equal(result.code, 0);
+  });
+}
